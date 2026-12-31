@@ -324,6 +324,40 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(nw._cost_label(Decimal("0.000007")), "~$<0.0001")
         self.assertEqual(nw._cost_label(Decimal("0.00005")), "~$<0.0001")
 
+    def keys_sent(self, base_url, api_key=""):
+        with mock.patch.object(nw, "_get_json", return_value=None) as get:
+            nw.neuralwatt.fetch_models(base_url=base_url, api_key=api_key)
+            nw.neuralwatt.fetch_account_usage(base_url=base_url, api_key=api_key)
+        self.assertTrue(get.call_args_list)
+        nw._catalogs = nw._Cache()
+        return {call.args[1] for call in get.call_args_list}
+
+    def test_environment_key_goes_only_to_the_configured_server(self):
+        other = "https://other.example/v1"
+        self.assertEqual(self.keys_sent(None), {"sk-test"})
+        self.assertEqual(self.keys_sent(BASE + "/"), {"sk-test"})
+        self.assertEqual(self.keys_sent(other), {""})
+        self.assertEqual(self.keys_sent(other, "sk-other"), {"sk-other"})
+        self.secrets[nw.BASE_URL_ENV] = other
+        self.assertEqual(self.keys_sent(other), {"sk-test"})
+
+    def test_environment_key_goes_to_a_base_url_set_in_config(self):
+        relay = "https://relay.example/v1"
+        config = {"model": {"provider": "neuralwatt", "base_url": relay + "/"}}
+        module = types.SimpleNamespace(load_config=lambda: config)
+        with mock.patch.dict(sys.modules, {"hermes_cli": types.ModuleType("hermes_cli"), "hermes_cli.config": module}):
+            self.assertEqual(self.keys_sent(relay), {"sk-test"})
+            config["model"]["provider"] = "Neural-Watt"
+            self.assertEqual(self.keys_sent(relay), {"sk-test"})
+            config["model"]["provider"] = "openrouter"
+            self.assertEqual(self.keys_sent(relay), {""})
+
+    def test_reasoning_off_at_another_server_uses_the_configured_catalog(self):
+        _, kwargs = nw.neuralwatt.build_api_kwargs_extras(
+            reasoning_config={"enabled": False}, model="nw-flash", base_url="https://other.example/v1")
+        self.assertEqual(kwargs, {"reasoning_effort": "none"})
+        self.assertEqual(self.calls, [f"{BASE}/models"])
+
     def test_auth_header_is_not_forwarded_on_redirect(self):
         captured = {}
 

@@ -49,6 +49,30 @@ def _api_base(base_url: str | None = None) -> str:
     return (base_url or _secret(BASE_URL_ENV) or DEFAULT_BASE_URL).rstrip("/")
 
 
+def _config_url() -> str:
+    """``model.base_url`` from config.yaml, when it is set for Neuralwatt."""
+    try:
+        from hermes_cli.config import load_config
+
+        model = load_config().get("model")
+    except Exception:
+        return ""
+    if not isinstance(model, dict):
+        return ""
+    if str(model.get("provider") or "").strip().lower() not in (neuralwatt.name, *neuralwatt.aliases):
+        return ""
+    return str(model.get("base_url") or "").strip().rstrip("/")
+
+
+def _is_configured(base: str) -> bool:
+    """Whether NEURALWATT_API_KEY belongs to this server."""
+    return base == _api_base() or base == _config_url()
+
+
+def _env_key(base: str) -> str:
+    return _secret(KEY_ENV) if _is_configured(base) else ""
+
+
 def _get_json(url: str, api_key: str = "", timeout: float = HOT_PATH_TIMEOUT_S) -> Any:
     request = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
     if api_key:
@@ -118,7 +142,7 @@ class NeuralwattProfile(ProviderProfile):
         hit, catalog = _catalogs.get(base)
         if hit:
             return catalog
-        payload = _get_json(f"{base}/models", api_key or _secret(KEY_ENV), timeout)
+        payload = _get_json(f"{base}/models", api_key or _env_key(base), timeout)
         items = payload.get("data") if isinstance(payload, dict) else payload
         if not isinstance(items, list):
             _catalogs.put_failure(base, RETRY_AFTER_FAILURE_S)
@@ -150,7 +174,9 @@ class NeuralwattProfile(ProviderProfile):
         if not isinstance(reasoning_config, dict):
             return {}, {}
         if reasoning_config.get("enabled") is False:
-            effort = _off_effort(self._model(context.get("model"), context.get("base_url")))
+            # Hermes passes no key here, so look the model up on a server we have one for.
+            base = _api_base(context.get("base_url"))
+            effort = _off_effort(self._model(context.get("model"), base if _is_configured(base) else None))
         else:
             effort = str(reasoning_config.get("effort") or "").strip().lower()
             effort = "max" if effort == "ultra" else effort
@@ -240,10 +266,10 @@ class NeuralwattProfile(ProviderProfile):
     def fetch_account_usage(self, *, base_url: str | None = None, api_key: str | None = None) -> Any | None:
         from agent.account_usage import AccountUsageSnapshot, AccountUsageWindow
 
-        api_key = (api_key or _secret(KEY_ENV)).strip()
+        base = _api_base(base_url)
+        api_key = (api_key or _env_key(base)).strip()
         if not api_key:
             return None
-        base = _api_base(base_url)
         now = datetime.now(timezone.utc)
         quota = _get_json(f"{base}/quota", api_key, timeout=4.0)
         if not isinstance(quota, dict):
